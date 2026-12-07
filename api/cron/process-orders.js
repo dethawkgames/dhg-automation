@@ -75,7 +75,9 @@ async function sendInternalNotification(inventoryQueuedOrders, thankYouCards) {
 const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 const AGG_SHEET_ID = '1rsUU7qZJZGhivsofBiFPa7FK6qnHosrxps10NYzLxAE';
-const EMAIL_HISTORY_RANGE = "'Email History'!A2:B1000";
+// Open-ended so the history can't silently truncate (it was A2:B1000, which
+// would have dropped every order past row 1000 and re-emailed them each run).
+const EMAIL_HISTORY_RANGE = "'Email History'!A2:B";
 
 const GOOGLE_SA_EMAIL_VAR = () => process.env.GOOGLE_SA_EMAIL;
 const GOOGLE_SA_PRIVATE_KEY_VAR = () => {
@@ -265,9 +267,29 @@ async function getOrdersInScope() {
   return orders;
 }
 
+// Lifecycle tags are applied when an order first comes in and are
+// intentionally never removed as the order moves through the fulfillment
+// stages (same list as order-lookup.js and the fulfillment tracker).
+const LIFECYCLE_STATUSES = new Set(['store-first-order', 'shop-first-order', 'order-placed', 'preorder']);
+const SHIPPED_FROM_SUPPLIER_TAG = 'dhg-shipped-from-supplier';
+
+// The order's status for this cron: its fulfillment-stage tag when it has one,
+// otherwise its lifecycle tag. Shopify returns tags alphabetically, so picking
+// the first dhg-status-* tag let a lifecycle tag win over the real stage
+// (dhg-status-order-placed sorts ahead of order-received and order-supplier),
+// and returning customers never got their stage emails.
 function currentDhgStatus(order) {
-  const tag = order.tags.find(t => t.startsWith('dhg-status-'));
-  return tag ? tag.replace('dhg-status-', '') : null;
+  const statuses = order.tags
+    .filter(t => t.startsWith('dhg-status-'))
+    .map(t => t.replace('dhg-status-', ''));
+  const stage = statuses.find(s => !LIFECYCLE_STATUSES.has(s));
+  if (stage) return stage;
+  const lifecycle = statuses.find(s => LIFECYCLE_STATUSES.has(s));
+  if (lifecycle) return lifecycle;
+  // Advanced by the fulfillment tracker without any dhg-status-* tag left on it:
+  // not a new order, and this stage sends no email.
+  if (order.tags.includes(SHIPPED_FROM_SUPPLIER_TAG)) return 'shipped-from-supplier';
+  return null;
 }
 
 // Orders manually placed on backorder (after a direct conversation with the
