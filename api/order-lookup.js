@@ -66,6 +66,20 @@ const STATUS_LABELS = {
   'backorder': { label: 'Backordered', description: "Your item is currently on backorder. We'll notify you as soon as it becomes available." },
 };
 
+// Same tag-to-supplier rule (and priority order) the fulfillment tracker uses
+// (new-order-fulfillment-tracker/api/picking-list.py SUPPLIER_TAGS).
+const SUPPLIER_TAGS = [
+  ['asmodee', 'Asmodee'],
+  ['alliance', 'Universal Distribution'],
+  ['acdd', 'ACDD'],
+];
+
+function supplierFromTags(tags) {
+  const lower = (tags || []).map(t => t.toLowerCase());
+  const match = SUPPLIER_TAGS.find(([tag]) => lower.includes(tag));
+  return match ? match[1] : null;
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
@@ -92,7 +106,7 @@ export default async function handler(req, res) {
               createdAt
               displayFinancialStatus
               lineItems(first: 20) {
-                edges { node { title quantity } }
+                edges { node { title quantity currentQuantity product { tags } } }
               }
             }
           }
@@ -129,7 +143,15 @@ export default async function handler(req, res) {
       paymentStatus: order.displayFinancialStatus,
       status: statusInfo ? statusInfo.label : 'Processing',
       statusDescription: statusInfo ? statusInfo.description : 'Your order is being processed.',
-      items: order.lineItems.edges.map(e => ({ title: e.node.title, quantity: e.node.quantity })),
+      // currentQuantity drops refunded/removed units; fully refunded lines are hidden.
+      items: order.lineItems.edges
+        .map(e => e.node)
+        .filter(li => (li.currentQuantity ?? li.quantity) > 0)
+        .map(li => ({
+          title: li.title,
+          quantity: li.currentQuantity ?? li.quantity,
+          supplier: supplierFromTags(li.product?.tags),
+        })),
     });
 
   } catch (err) {
